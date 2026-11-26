@@ -44,9 +44,14 @@ const remetente = (t) => (t.canal_id === 2 ? 'equipante' : 'acampante')
  * só volta com "Retomar o envio" na tela; 429 (rate-overlimit) = "vá mais devagar": 6 h de descanso. Insistir piora a suspensão.
  */
 const horasDeSuspensao = (cod) => (cod === DisconnectReason.forbidden ? 36 : cod === 429 ? 6 : 0)
+/** 401 (loggedOut) = o WhatsApp encerrou a sessão do aparelho vinculado. Pode ser o celular removendo o aparelho, mas depois das suspensões de 15 e 26/11 vale como suspeita de bloqueio (25/11/2026): 24 h sem enviar nem parear de novo */
+const HORAS_QUEDA = 24
+const textoSuspensao = (cod) => (cod === 429 ? 'O WhatsApp pediu para enviar mais devagar (429)'
+  : cod === DisconnectReason.loggedOut ? 'O WhatsApp encerrou a sessão deste número (401): possível bloqueio. Confira o celular antes de parear de novo'
+  : `O WhatsApp recusou a conexão do número (${cod}): conta suspensa`)
 const suspender = (canal, cod) => estado(canal, {
-  suspenso: cod === 429 ? 'O WhatsApp pediu para enviar mais devagar (429)' : `O WhatsApp recusou a conexão do número (${cod}): conta suspensa`,
-  horas: horasDeSuspensao(cod), rodando_seg: 0,
+  suspenso: textoSuspensao(cod),
+  horas: cod === DisconnectReason.loggedOut ? HORAS_QUEDA : horasDeSuspensao(cod), rodando_seg: 0,
 })
 
 // ------------------------------------------------------------------ sessão criptografada no banco
@@ -198,7 +203,8 @@ async function enviarCanal(t) {
     if (horasDeSuspensao(e.codigo)) {
       await suspender(t.canal_id, e.codigo)
     } else if (e.codigo === DisconnectReason.loggedOut) {
-      await estado(t.canal_id, { situacao: 'DESCONECTADO', aviso: 'O celular desconectou este aparelho (WhatsApp › Dispositivos conectados) ou o WhatsApp encerrou a sessão (pode ser suspensão: confira o aviso no WhatsApp do celular). Conecte de novo só depois de conferir.', rodando_seg: 0 })
+      await suspender(t.canal_id, e.codigo)
+      await estado(t.canal_id, { situacao: 'DESCONECTADO', rodando_seg: 0 })   // o aviso é o da suspensão gravada acima
     } else {
       await estado(t.canal_id, { aviso: `Não conectou: ${e.message}`, rodando_seg: 0 })
     }
@@ -236,8 +242,9 @@ async function enviarCanal(t) {
   }
   await dormir(15_000)   // tempo para as confirmações de entrega das últimas
   await sessao.descarregar()
-  if (!suspensa && horasDeSuspensao(sock.caiu)) { await suspender(t.canal_id, sock.caiu); suspensa = true }
-  await estado(t.canal_id, { rodando_seg: 0, ...(sock.caiu === DisconnectReason.loggedOut ? { situacao: 'DESCONECTADO', aviso: 'O celular desconectou este aparelho. Conecte de novo.' } : {}) })
+  if (!suspensa && (horasDeSuspensao(sock.caiu) || sock.caiu === DisconnectReason.loggedOut)) { await suspender(t.canal_id, sock.caiu); suspensa = true }
+  // com a suspensão gravada, o aviso é o dela (não o de "conecte de novo")
+  await estado(t.canal_id, { rodando_seg: 0, ...(sock.caiu === DisconnectReason.loggedOut ? { situacao: 'DESCONECTADO', ...(suspensa ? {} : { aviso: 'O celular desconectou este aparelho. Conecte de novo.' }) } : {}) })
   log(`canal ${t.canal_id}: ${n} enviada(s) neste lote`)
   try { sock.end(undefined) } catch { /* já fechado */ }
 }
