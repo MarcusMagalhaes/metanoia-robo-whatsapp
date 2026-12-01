@@ -123,17 +123,17 @@ const STATUS = { 3: 'ENTREGUE', 4: 'LIDO', 5: 'LIDO' }   // proto.WebMessageInfo
 // pararam juntos com a 2.3000.1043857760). Pergunta a atual ao web.whatsapp.com (reserva: a lista do Baileys no GitHub); se as
 // duas falharem, fica a de dentro do pacote. Uma vez por rodada.
 let versaoWa
-async function versaoWhatsApp() {
-  if (versaoWa !== undefined) return versaoWa
+function versaoWhatsApp() { return (versaoWa ??= buscarVersaoWhatsApp()) }
+async function buscarVersaoWhatsApp() {
   const ate8s = (p) => Promise.race([p, dormir(8000).then(() => { throw new Error('tempo esgotado') })])
   for (const [nome, buscar] of [['web.whatsapp.com', () => fetchLatestWaWebVersion({})], ['Baileys', () => fetchLatestBaileysVersion()]]) {
     try {
       const r = await ate8s(buscar())
-      if (r?.isLatest && Array.isArray(r.version)) { log(`versão do WhatsApp Web ${r.version.join('.')} (${nome})`); return (versaoWa = r.version) }
+      if (r?.isLatest && Array.isArray(r.version)) { log(`versão do WhatsApp Web ${r.version.join('.')} (${nome})`); return r.version }
     } catch (e) { log(`versão do WhatsApp Web (${nome}): ${e.message}`) }
   }
   log('versão do WhatsApp Web: a de dentro do Baileys')
-  return (versaoWa = null)
+  return null
 }
 
 /** conecta e devolve o socket aberto; refaz a conexão quando o WhatsApp pede (515 depois de parear) */
@@ -231,6 +231,7 @@ async function enviarCanal(t) {
     return
   }
   log(`canal ${t.canal_id}: conectado, lote de até ${t.lote}`)
+  await estado(t.canal_id, { aviso: null })   // conectou: o aviso de uma falha anterior (ex.: 405) não vale mais
   await dormir(5000)   // recibos atrasados e notificações chegam logo ao conectar
   let n = 0, suspensa = false
   while (n < t.lote && restante() > 3 * 60_000 && !sock.caiu) {
