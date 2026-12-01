@@ -11,7 +11,7 @@
 // Nada pessoal no log (o log do Actions fica guardado): só ids e contagens.
 // Variáveis: SUPABASE_URL, SUPABASE_ANON_KEY, SEGREDO_WHATSAPP, CHAVE_SESSAO (64 hex), TEMPO_MAX_MIN (padrão 15).
 import { createCipheriv, createDecipheriv, randomBytes, randomInt } from 'node:crypto'
-import makeWASocket, { BufferJSON, DisconnectReason, initAuthCreds, proto, Browsers } from 'baileys'
+import makeWASocket, { BufferJSON, DisconnectReason, initAuthCreds, proto, Browsers, fetchLatestWaWebVersion, fetchLatestBaileysVersion } from 'baileys'
 import pino from 'pino'
 
 const { SUPABASE_URL, SUPABASE_ANON_KEY, SEGREDO_WHATSAPP, CHAVE_SESSAO } = process.env
@@ -119,14 +119,33 @@ async function sessaoDoBanco(canal) {
 // ------------------------------------------------------------------ conexão
 const STATUS = { 3: 'ENTREGUE', 4: 'LIDO', 5: 'LIDO' }   // proto.WebMessageInfo.Status: DELIVERY_ACK, READ, PLAYED
 
+// Versão do WhatsApp Web: a que vem dentro do Baileys envelhece e o WhatsApp passa a recusar com 405 (01/12/2026: os dois números
+// pararam juntos com a 2.3000.1043857760). Pergunta a atual ao web.whatsapp.com (reserva: a lista do Baileys no GitHub); se as
+// duas falharem, fica a de dentro do pacote. Uma vez por rodada.
+let versaoWa
+async function versaoWhatsApp() {
+  if (versaoWa !== undefined) return versaoWa
+  const ate8s = (p) => Promise.race([p, dormir(8000).then(() => { throw new Error('tempo esgotado') })])
+  for (const [nome, buscar] of [['web.whatsapp.com', () => fetchLatestWaWebVersion({})], ['Baileys', () => fetchLatestBaileysVersion()]]) {
+    try {
+      const r = await ate8s(buscar())
+      if (r?.isLatest && Array.isArray(r.version)) { log(`versão do WhatsApp Web ${r.version.join('.')} (${nome})`); return (versaoWa = r.version) }
+    } catch (e) { log(`versão do WhatsApp Web (${nome}): ${e.message}`) }
+  }
+  log('versão do WhatsApp Web: a de dentro do Baileys')
+  return (versaoWa = null)
+}
+
 /** conecta e devolve o socket aberto; refaz a conexão quando o WhatsApp pede (515 depois de parear) */
-function conectar(canal, sessao, { parear, numero, aoCodigo }) {
+async function conectar(canal, sessao, { parear, numero, aoCodigo }) {
   const enviadas = new Map()   // id -> mensagem (o celular pode pedir reenvio para decifrar)
+  const version = await versaoWhatsApp()
   return new Promise((resolve, reject) => {
     let codigoPedido = false, encerrado = false
     const abrir = () => {
       const sock = makeWASocket({
         auth: sessao.state,
+        ...(version ? { version } : {}),
         logger: pino({ level: 'silent' }),
         browser: Browsers.ubuntu('Chrome'),
         markOnlineOnConnect: false,
