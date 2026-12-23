@@ -69,8 +69,21 @@ function decifrar(txt) {
 
 /** estado de autenticação do Baileys em memória, carregado do banco e gravado aos poucos (só o que mudou) */
 async function sessaoDoBanco(canal) {
-  // {chave: valor cifrado} num JSON só (0076): a sessão passa de 1.000 chaves (mapa de contatos)
-  const salvas = (await rpc('whatsapp_sessao_ler', { p_remetente: canal })) ?? {}
+  // {chave: valor cifrado} em páginas de 1.000 chaves, pela ordem da chave (0128): com a sessão grande (no Luminexus, 14 mil
+  // chaves) o JSON único estourava o tempo do banco. Falhou qualquer página: lê do jeito antigo, tudo de uma vez
+  let salvas = {}
+  try {
+    for (let depois = '', i = 0; ; i++) {
+      if (i >= 200) throw new Error('páginas demais')
+      const r = await rpc('whatsapp_sessao_ler_parte', { p_remetente: canal, p_depois: depois, p_limite: 1000 })
+      Object.assign(salvas, r?.itens ?? {})
+      if (!r?.ultima) break
+      depois = r.ultima
+    }
+  } catch (e) {
+    log(`sessão: leitura em partes falhou (${e?.message ?? e}); lendo de uma vez`)
+    salvas = (await rpc('whatsapp_sessao_ler', { p_remetente: canal })) ?? {}
+  }
   const mem = new Map()
   for (const [chave, valor] of Object.entries(salvas)) { try { mem.set(chave, decifrar(valor)) } catch { log('sessão: chave ilegível descartada') } }
   log(`canal ${canal}: sessão com ${mem.size} chave(s)`)
