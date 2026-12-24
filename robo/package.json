@@ -7,6 +7,7 @@
   "scripts": { "start": "node index.mjs" },
   "dependencies": {
     "baileys": "7.0.0-rc14",
-    "pino": "9.6.0"
+    "pino": "9.6.0",
+    "qrcode": "1.5.4"
   }
 }

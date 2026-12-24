@@ -13,6 +13,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomInt } from 'node:crypto'
 import makeWASocket, { BufferJSON, DisconnectReason, initAuthCreds, proto, Browsers, fetchLatestWaWebVersion, fetchLatestBaileysVersion } from 'baileys'
 import pino from 'pino'
+import QRCode from 'qrcode'
 
 const { SUPABASE_URL, SUPABASE_ANON_KEY, SEGREDO_WHATSAPP, CHAVE_SESSAO } = process.env
 const TEMPO_MAX = Number(process.env.TEMPO_MAX_MIN || 15) * 60_000
@@ -37,6 +38,16 @@ async function rpc(fn, args) {
   return t ? JSON.parse(t) : null
 }
 const estado = (canal, p) => rpc('whatsapp_robo_estado', { p: { ...p, canal } }).catch((e) => log('estado:', e.message))
+/**
+ * O que vai na mensagem: texto ou, se o banco disser que ela leva QR Code (whatsapp_anexo, 0129: inscrição do equipante
+ * aprovada), a imagem do QR com o texto na legenda. Banco sem a função (404) = só texto; outro erro = a mensagem falha e
+ * tenta de novo (não pode sair dizendo "apresente este QR Code" sem o QR).
+ */
+async function conteudo(m) {
+  const qr = await rpc('whatsapp_anexo', { p_id: m.id }).catch((e) => { if (/^whatsapp_anexo: 404 /.test(e.message)) return null; throw e })
+  if (!qr) return { text: m.texto }
+  return { image: await QRCode.toBuffer(qr, { width: 720, margin: 4, errorCorrectionLevel: 'M' }), mimetype: 'image/png', caption: m.texto }
+}
 /** canal_id do banco -> remetente (1 = acampantes, 2 = equipantes) */
 const remetente = (t) => (t.canal_id === 2 ? 'equipante' : 'acampante')
 /**
@@ -254,12 +265,13 @@ async function enviarCanal(t) {
     try {
       const [conta] = (await sock.onWhatsApp(m.telefone)) ?? []
       if (!conta?.exists) { await rpc('whatsapp_marcar', { p_id: m.id, p_resultado: 'SEM_WHATSAPP' }); log(`#${m.id} sem WhatsApp`); continue }
+      const msg = await conteudo(m)
       // "digitando…" por alguns segundos, como uma pessoa
       await sock.presenceSubscribe(conta.jid).catch(() => {})
       await sock.sendPresenceUpdate('composing', conta.jid).catch(() => {})
       await dormir(randomInt(2500, 6000))
       await sock.sendPresenceUpdate('paused', conta.jid).catch(() => {})
-      const r = await sock.sendMessage(conta.jid, { text: m.texto })
+      const r = await sock.sendMessage(conta.jid, msg)
       if (r?.key?.id) sock.enviadas.set(r.key.id, r.message)
       await rpc('whatsapp_marcar', { p_id: m.id, p_resultado: 'OK', p_mensagem_id: r?.key?.id ?? null })
       n++
